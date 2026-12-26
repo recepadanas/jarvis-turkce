@@ -48,3 +48,16 @@ desktop.ini
 logs/
 downloads/
 screenshots/
+
+# Gizli dosyalar: yukaridaki satirlar sondaki aciklama yuzunden calismiyordu
+config/api_keys.json
+config/certs/
+config/whatsapp_web/
+**/token*.json
+**/client_secret*.json
+
+# Bu surumun calisma dosyalari
+claude_calisma/
+yedek/
+*.yedek
+*.wav
