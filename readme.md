@@ -18,7 +18,6 @@ Windows için Türkçe konuşan, sözü kesilebilen, hologram görünümlü kiş
 | Türkçe haber başlıkları | `actions/web_search.py` | Çalışıyor |
 | Oyunda FPS söyleme (RTSS gerekir) | `plugins/oyun_fps.py` | Deneysel |
 | Windows bildirimlerinden son mesajlar | `plugins/son_mesajlar.py` | Deneysel |
-| Excel rapor akışı | `plugins/excel_rapor.py` | Deneysel |
 
 ## Kurulum (Windows 11)
 
@@ -76,7 +75,7 @@ Windows ile başlamayı kapatmak için: `py -3.12 jarvis_ayar.py --otomatik-kapa
 ## Gizlilik
 
 - `config/api_keys.json` anahtarını tutar, `.gitignore` içindedir. Onu asla yükleme.
-- Gemini'nin ücretsiz katmanında gönderilen veriler Google ürünlerini geliştirmek için kullanılabilir. Müşteri verisi, iş belgesi ya da şifre verme.
+- Gemini'nin ücretsiz katmanında gönderilen veriler Google ürünlerini geliştirmek için kullanılabilir. Kişisel bilgi ya da şifre verme.
 - Jarvis bilgisayarı kilitleyebilir, kilidini açamaz.
 
 ---
