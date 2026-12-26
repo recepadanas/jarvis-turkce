@@ -409,6 +409,10 @@ class OpenAICompatLLM:
             body["tool_choice"] = "auto"
         if temperature is not None:
             body["temperature"] = temperature
+        if ":11434" in self.base and "qwen3" in (self.model or "").lower():
+            # Local Qwen3 thinks silently before every answer, which is most
+            # of the wait in a spoken conversation.
+            body["reasoning_effort"] = "none"
         if "minimax" in self.base:
             # MiniMax's M2 models put their thinking inline as <think>…</think>
             # unless asked not to. The pipeline filters that out of speech, but

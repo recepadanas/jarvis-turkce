@@ -942,9 +942,19 @@ def _signature(call) -> str:
     return f"{call.name}({args})"
 
 
+def _strip_markdown(text: str) -> str:
+    """Formatting marks a voice would read by name ("star star")."""
+    text = re.sub(r"!?\[([^\]]+)\]\([^)\s]*\)", r"\1", text)   # [text](link)
+    text = re.sub(r"(?:(?<=\s)|^)#{1,6}(?=\s|$)", " ", text)   # headings
+    text = re.sub(r"(?m)^\s*(?:[-*+\u2022]|>)\s+", "", text)     # bullets, quotes
+    text = re.sub(r"(?m)^\s*[-*_]{3,}\s*$", "", text)          # rules
+    text = re.sub(r"(?<=\w)_(?=\w)", " ", text)               # web_search
+    return re.sub(r"[*`~_]+", "", text)
+
+
 def _speakable(text: str) -> str:
     """What is left of a reply once the parts a voice cannot say are gone."""
-    cleaned = _UNSPEAKABLE.sub(" ", text or "")
+    cleaned = _UNSPEAKABLE.sub(" ", _strip_markdown(text or ""))
     # Collapse the gaps the removal leaves, without touching line structure.
     return re.sub(r"[ 	]{2,}", " ", cleaned).strip()
 
