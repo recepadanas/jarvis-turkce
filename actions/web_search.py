@@ -287,6 +287,57 @@ def _search(query: str) -> str:
         return _format_ddg(query, results)
 
 
+def speaks_turkish() -> bool:
+    try:
+        from memory.config_manager import load_api_keys
+        lang = str(load_api_keys().get("user_language") or "").strip().lower()
+        return lang in ("turkish", "türkçe", "tr")
+    except Exception:
+        return False
+
+
+def _parse_rss(xml: bytes, n: int = 8) -> str:
+    import xml.etree.ElementTree as ET
+    lines = []
+    for item in ET.fromstring(xml).iter("item"):
+        title = " ".join((item.findtext("title") or "").split())
+        source = " ".join((item.findtext("source") or "").split())
+        if source and title.endswith(f" - {source}"):
+            title = title[:-len(source) - 3].rstrip()
+        if title:
+            lines.append(f"{len(lines) + 1}. {title}" + (f"  [{source}]" if source else ""))
+        if len(lines) >= n:
+            break
+    return "\n\n".join(lines)
+
+
+def _turkish_news(query: str) -> str:
+    """Turkish headlines: Google News' Turkey edition, then DuckDuckGo's."""
+    from urllib.parse import quote
+    edition = "hl=tr&gl=TR&ceid=TR:tr"
+    base = "https://news.google.com/rss"
+    url = f"{base}/search?q={quote(query)}&{edition}" if query else f"{base}?{edition}"
+
+    def _rss() -> str:
+        import requests
+        r = requests.get(url, timeout=4, headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        return _parse_rss(r.content)
+
+    def _ddg() -> str:
+        with _get_ddgs()() as ddgs:
+            found = list(ddgs.news(query or "gündem", region="tr-tr", max_results=8))
+        return "\n\n".join(
+            f"{i}. {r.get('title', '')}" + (f"  [{r['source']}]" if r.get("source") else "")
+            for i, r in enumerate((r for r in found if r.get("title")), 1))
+
+    for get, limit, label in ((_rss, 5.0, "Turkish news"), (_ddg, 4.0, "DDG Turkish news")):
+        text = _run_bounded(get, timeout=limit, label=label)
+        if text and len(text) > 60:
+            return text
+    return ""
+
+
 def _news(query: str) -> str:
     """
     DDG first, Gemini as backup.
@@ -302,6 +353,11 @@ def _news(query: str) -> str:
     exactly what the briefing wants, so it goes first and Gemini is only touched
     when DDG comes back empty.
     """
+    if speaks_turkish():
+        text = _turkish_news("" if query.strip().lower() == "top world news today" else query)
+        if text:
+            return text
+        query = f"{query} (Türkçe yanıtla)"
     gemini_query = f"latest news today: {query}" if query else "top world news today"
     ddg_query    = query if query else "world news today"
 

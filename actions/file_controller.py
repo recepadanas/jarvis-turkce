@@ -90,20 +90,101 @@ def _restore_from_trash(original: Path) -> str:
             f"automatically, but it is there and can be restored by hand.")
 
 
-_SAFE_ROOTS: list[Path] = [
-    Path.home(),
-]
+# Any folder on the user's drives, apart from what Windows, installed programs
+# and secrets live in. It used to be the home folder alone, so a plain C:\\Games
+# came back as "Access denied".
+def _env_paths(*names) -> list[Path]:
+    return [Path(os.environ[n]) for n in names if os.environ.get(n)]
 
-def _is_safe_path(target: Path) -> bool:
-    """Is the given path inside _SAFE_ROOTS? If not, reject the operation."""
+
+# never opened, read or changed: passwords, keys and the system's own records
+_SECRET: list[Path] = [
+    Path.home() / ".ssh", Path.home() / ".claude", Path.home() / ".claude.json",
+    Path(__file__).resolve().parent.parent / "config",
+    *[p / s for p in _env_paths("LOCALAPPDATA") for s in
+      ("Google/Chrome/User Data", "Microsoft/Edge/User Data", "Microsoft/Credentials")],
+    *[p / s for p in _env_paths("APPDATA") for s in ("Mozilla", "Microsoft/Credentials", "Microsoft/Protect")],
+]
+# looked at, never changed
+_READ_ONLY: list[Path] = _env_paths("WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA")
+_SYSTEM_NAMES = {"$recycle.bin", "system volume information", "recovery", "perflogs", "boot", "efi",
+                 "$winreagent", "documents and settings"}
+
+
+def _inside(path: Path, root: Path) -> bool:
+    root = root.resolve()
+    return path == root or path.is_relative_to(root)
+
+
+def _is_readable_path(target: Path) -> bool:
     try:
-        resolved = target.resolve()
-        return any(
-            resolved == root.resolve() or resolved.is_relative_to(root.resolve())
-            for root in _SAFE_ROOTS
-        )
+        p = target.resolve()
+        if str(p).startswith(("\\\\", "//")):          # network shares and device paths
+            return False
+        if len(p.parts) > 1 and p.parts[1].lower() in _SYSTEM_NAMES:
+            return False
+        return p.is_absolute() and not any(_inside(p, s) for s in _SECRET)
     except Exception:
         return False
+
+
+def _is_safe_path(target: Path) -> bool:
+    """May this be created, changed, moved or deleted?"""
+    try:
+        p = target.resolve()
+        if p == p.parent or p in (Path.home().resolve(), Path.home().resolve().parent):
+            return False                                # a whole drive, or everybody's home
+        if any(_inside(s.resolve(), p) for s in _SECRET + _READ_ONLY):
+            return False                                # a folder that holds a protected one
+        if _OS != "Windows" and not _inside(p, Path.home()):
+            return False
+        return _is_readable_path(p) and not any(_inside(p, r) for r in _READ_ONLY)
+    except Exception:
+        return False
+
+
+def _nearest(target: Path) -> Path | None:
+    """The folder that was probably meant: names are heard, so "Gems" is Games."""
+    import difflib
+    try:
+        if target.exists() or not target.parent.is_dir():
+            return None
+        names = {i.name.lower(): i for i in target.parent.iterdir() if _is_readable_path(i)}
+        hit = difflib.get_close_matches(target.name.lower(), list(names), n=2, cutoff=0.6)
+        return names[hit[0]] if len(hit) == 1 else None
+    except Exception:
+        return None
+
+
+def _to_look_at(target: Path) -> Path:
+    return _nearest(target) or target
+
+
+# opening one of these runs it, which is open_app's job, not a file tool's
+_RUNS = {".exe", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".scr", ".reg",
+         ".lnk", ".hta", ".jar", ".py", ".pyw", ".url", ".cpl", ".msc", ".pif", ".vbe", ".wsh", ".appx", ".msix"}
+
+
+def open_path(path: str, name: str = "") -> str:
+    """Show a folder in Explorer, or open a document with its own program."""
+    try:
+        base = _resolve_path(path)
+        target = _to_look_at((base / name) if name else base)
+        if not _is_readable_path(target):
+            return f"Protected location, not opened: {target}"
+        if not target.exists():
+            return f"Path not found: {target}"
+        if target.is_file() and target.suffix.lower() in _RUNS:
+            return f"'{target.name}' is a program; use open_app if the user wants it started."
+        if _OS == "Windows":
+            os.startfile(str(target))
+        else:
+            import subprocess
+            subprocess.Popen(["open" if _OS == "Darwin" else "xdg-open", str(target)])
+        return f"Opened: {target}"
+    except Exception as e:
+        return f"Could not open it: {e}"
+
 
 def _get_desktop() -> Path:
     if _OS == "Linux":
@@ -198,8 +279,9 @@ def _safe_trash(target: Path) -> str:
 def list_files(path: str = "desktop", show_hidden: bool = False) -> str:
     try:
         target = _resolve_path(path)
-        if not _is_safe_path(target):
-            return f"Access denied: {target}"
+        target = _to_look_at(target)
+        if not _is_readable_path(target):
+            return f"Protected location, not touched: {target}"
         if not target.exists():
             return f"Path not found: {target}"
         if not target.is_dir():
@@ -231,7 +313,7 @@ def create_file(path: str, name: str = "", content: str = "") -> str:
         base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return f"Protected location, not touched: {target}"
         target.parent.mkdir(parents=True, exist_ok=True)
         existed = target.exists()
         previous = None
@@ -253,7 +335,7 @@ def create_folder(path: str, name: str = "") -> str:
         base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return f"Protected location, not touched: {target}"
         already = target.exists()
         target.mkdir(parents=True, exist_ok=True)
         # Only offer to undo a folder we actually made. "mkdir -p" on something
@@ -271,7 +353,7 @@ def delete_file(path: str, name: str = "") -> str:
         base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return f"Protected location, not touched: {target}"
         if not target.exists():
             return f"Not found: {target.name}"
 
@@ -373,7 +455,7 @@ def rename_file(path: str, name: str = "", new_name: str = "") -> str:
         base     = _resolve_path(path)
         target   = (base / name) if name else base
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return f"Protected location, not touched: {target}"
         if not target.exists():
             return f"Not found: {target.name}"
         if not new_name:
@@ -397,8 +479,8 @@ def read_file(path: str, name: str = "", max_chars: int = 4000) -> str:
     try:
         base   = _resolve_path(path)
         target = (base / name) if name else base
-        if not _is_safe_path(target):
-            return f"Access denied: {target}"
+        if not _is_readable_path(target):
+            return f"Protected location, not touched: {target}"
         if not target.exists():
             return f"File not found: {target.name}"
         if not target.is_file():
@@ -419,7 +501,7 @@ def write_file(path: str, name: str = "", content: str = "",
         base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return f"Protected location, not touched: {target}"
         target.parent.mkdir(parents=True, exist_ok=True)
 
         # Snapshot before writing. None means "did not exist", which is a
@@ -454,7 +536,7 @@ def find_files(name: str = "", extension: str = "",
                path: str = "home", max_results: int = 20) -> str:
     try:
         search_path = _resolve_path(path)
-        if not _is_safe_path(search_path):
+        if not _is_readable_path(search_path):
             return f"Access denied: {search_path}"
         if not search_path.exists():
             return f"Search path not found: {path}"
@@ -494,7 +576,7 @@ def get_largest_files(path: str = "downloads", count: int = 10) -> str:
     count = min(count, 50)  # maksimum 50
     try:
         search_path = _resolve_path(path)
-        if not _is_safe_path(search_path):
+        if not _is_readable_path(search_path):
             return f"Access denied: {search_path}"
         if not search_path.exists():
             return f"Path not found: {path}"
@@ -625,8 +707,9 @@ def get_file_info(path: str, name: str = "") -> str:
     try:
         base   = _resolve_path(path)
         target = (base / name) if name else base
-        if not _is_safe_path(target):
-            return f"Access denied: {target}"
+        target = _to_look_at(target)
+        if not _is_readable_path(target):
+            return f"Protected location, not touched: {target}"
         if not target.exists():
             return f"Not found: {target.name}"
 
@@ -662,6 +745,9 @@ def file_controller(
     try:
         if action == "list":
             return list_files(path)
+
+        elif action == "open":
+            return open_path(path, name=name)
 
         elif action == "create_file":
             return create_file(path, name=name, content=params.get("content", ""))
@@ -724,17 +810,17 @@ def file_controller(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "file_controller",
-    "description": "Manages files and folders: list, create, delete, move, copy, rename, read, write, find, disk usage.",
+    "description": "Manages files and folders anywhere on the computer's drives (C:\\\\Games, D:\\\\...), not only the home folder: open a folder in Explorer or a document, list, create, delete, move, copy, rename, read, write, find, disk usage.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"
+                "description": "open | list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"
             },
             "path": {
                 "type": "STRING",
-                "description": "File/folder path or shortcut: desktop, downloads, documents, home"
+                "description": "Full path such as C:\\\\Games, or a shortcut: desktop, downloads, documents, home. If a spoken name is not found, list the parent folder and pick the closest name."
             },
             "destination": {
                 "type": "STRING",
