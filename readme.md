@@ -1,3 +1,88 @@
+# Jarvis Türkçe (Mark LVIII uyarlaması)
+
+Windows için Türkçe konuşan, sözü kesilebilen, hologram görünümlü kişisel asistan.
+
+> **Kaynak:** Bu proje, **FatihMakes** tarafından geliştirilen [Mark-LVIII](https://github.com/FatihMakes/Mark-LVIII) projesinin değiştirilmiş hâlidir. FatihMakes ile resmî bir bağı yoktur. Lisans aynıdır: [CC BY-NC 4.0](LICENSE), ticari kullanım yasaktır. Özgün tanıtım sayfası bu bölümün altındadır.
+
+## Bu sürümde eklenenler
+
+| Özellik | Dosya | Durum |
+| --- | --- | --- |
+| Türkçe karşılama ve kısa, doğal cevaplar | `main.py`, `core/prompt.txt` | Çalışıyor |
+| "Jarvis" deyince uyanma | `core/wake_jarvis.py` | Çalışıyor |
+| Konuşurken sözünü kesme | `core/barge.py` | Çalışıyor, hoparlör çok açıkken zayıflar |
+| Şeffaf hologram pencere, simge durumunda bekleme | `gui/hologram.py` | Çalışıyor |
+| Tüm disklerde klasör açma, sistem klasörleri salt okunur | `actions/file_controller.py` | Çalışıyor |
+| Zor işlerde Claude'a danışma | `plugins/claude_destek.py` | Soru sorma çalışıyor, dosya düzenleme deneysel |
+| Metin seslendirme (WAV) | `plugins/seslendirme.py` | Çalışıyor |
+| Türkçe haber başlıkları | `actions/web_search.py` | Çalışıyor |
+| Oyunda FPS söyleme (RTSS gerekir) | `plugins/oyun_fps.py` | Deneysel |
+| Windows bildirimlerinden son mesajlar | `plugins/son_mesajlar.py` | Deneysel |
+| Excel rapor akışı | `plugins/excel_rapor.py` | Deneysel |
+
+## Kurulum (Windows 11)
+
+**1. Python ve Git'i kur.** PowerShell'i aç:
+
+```powershell
+winget install Python.Python.3.12
+winget install Git.Git
+```
+
+Bittiğinde PowerShell'i kapatıp yeniden aç.
+
+**2. Projeyi indir.** Bu sayfadaki yeşil **Code** düğmesinden adresi kopyala:
+
+```powershell
+cd $HOME
+git clone <kopyaladığın adres> Jarvis
+cd Jarvis
+```
+
+**3. Gerekli paketleri kur.**
+
+```powershell
+py -3.12 setup.py
+```
+
+**4. Ücretsiz Gemini anahtarı al.** [Google AI Studio](https://aistudio.google.com/apikey) sayfasında **Create API key** de. Anahtarı kimseyle paylaşma, ekran görüntüsünde gösterme.
+
+**5. Jarvis'i ilk kez aç, anahtarı yapıştır, sonra kapat.**
+
+```powershell
+py -3.12 main.py
+```
+
+**6. Türkçe ayarlarını yap.** Adını sorar; uyanma, hologram ve isteğe bağlı otomatik başlatmayı ayarlar:
+
+```powershell
+py -3.12 jarvis_ayar.py
+py -3.12 main.py
+```
+
+İlk açılışta ses tanıma modeli bir kez indirilir.
+
+**7. İsteğe bağlı: Claude desteği.** Ücretli Claude aboneliği gerekir, kullanım abonelik limitinden düşer.
+
+```powershell
+winget install Anthropic.ClaudeCode
+claude
+```
+
+Açılan ekranda hesabınla giriş yap. Jarvis'e "bunu Claude'a sor" diyebilirsin.
+
+Windows ile başlamayı kapatmak için: `py -3.12 jarvis_ayar.py --otomatik-kapat`
+
+## Gizlilik
+
+- `config/api_keys.json` anahtarını tutar, `.gitignore` içindedir. Onu asla yükleme.
+- Gemini'nin ücretsiz katmanında gönderilen veriler Google ürünlerini geliştirmek için kullanılabilir. Müşteri verisi, iş belgesi ya da şifre verme.
+- Jarvis bilgisayarı kilitleyebilir, kilidini açamaz.
+
+---
+
+*Aşağısı özgün projenin tanıtım sayfasıdır.*
+
 # ⚙️ MARK LVIII (58)
 ### The Ultimate Cross-Platform Personal AI Assistant — By FatihMakes
 

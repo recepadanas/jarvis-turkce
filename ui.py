@@ -102,8 +102,14 @@ class JarvisUI:
         _apply_ui_scale()
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
+        from gui import hologram
+        if hologram.already_running():
+            os._exit(0)
+        hologram.tint()
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
+        hologram.prepare(self._win)
+        hologram.go_background(self._app, self._win)
         self._win.show()
 
     @property

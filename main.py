@@ -35,6 +35,7 @@ for _stream in ("stdout", "stderr"):
 # ─────────────────────────────────────────────────────────────────────────────
 
 import asyncio
+from collections import deque
 import re
 import threading
 import time
@@ -70,7 +71,7 @@ from actions.proactive         import ProactiveEngine
 from actions.background_monitor import (
     add_monitor, remove_monitor, list_monitors, check_all as monitor_check_all,
 )
-from actions.web_search        import _news as _fetch_news_sync
+from actions.web_search        import _news as _fetch_news_sync, speaks_turkish
 from memory.config_manager     import (
     get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
@@ -85,12 +86,26 @@ from core.action_loader        import discover_actions
 from core.echo                 import EchoGuard
 from core.viseme               import VisemeStream
 from core.wake_word            import (
-    WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
+    WakeWordDetector, is_ready as _hey_jarvis_ready, install_and_download as wake_install,
 )
+from core                      import barge, wake_jarvis
+
+
+def wake_is_ready() -> bool:
+    return wake_jarvis.available() or _hey_jarvis_ready()
 
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only).
-WAKE_SLEEP_TIMEOUT = 120.0   # seconds (2 minutes)
+WAKE_SLEEP_TIMEOUT = 120.0   # seconds
+GREETING_LINGER    = 20.0    # seconds it goes on listening after the start-up greeting
+
+def _user_settings() -> dict:
+    try:
+        from memory.config_manager import load_api_keys
+        return load_api_keys() or {}
+    except Exception:
+        return {}
+
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
@@ -604,6 +619,12 @@ class JarvisLive:
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
         self._interrupted          = False   # True while draining audio after user interrupt
+        self._barge_run            = 0       # consecutive blocks of the user's voice over ours
+        self._barge_recent         = deque(maxlen=12)   # ~0.75 s, so their first words are kept
+        self._cut_at               = 0.0
+        self._barge                = barge.BargeIn(
+            self._cut_in, logger=lambda m: print(f"[Barge] {m}"), on_clean=self._hear_name_over_speech)
+        self._said_lately          = ""      # what it has just been saying, to know its own words
         # Which engine is holding the conversation, and what it can do.
         # None means Gemini Live — the default and, unless somebody has gone to
         # the providers settings and chosen otherwise, always the case. Every
@@ -785,7 +806,9 @@ class JarvisLive:
     def _ensure_wake_detector(self) -> bool:
         """Load the detector once (model loads on first start). Idempotent."""
         if self._wake_detector is None:
-            self._wake_detector = WakeWordDetector(
+            _kind = (wake_jarvis.JarvisNameDetector if wake_jarvis.available()
+                     else WakeWordDetector)
+            self._wake_detector = _kind(
                 on_detect=self._on_wake_detected,
                 logger=lambda m: print(f"[Wake] {m}"),
                 notify=lambda m: self.ui.write_log(f"SYS: {m}"),
@@ -795,8 +818,90 @@ class JarvisLive:
         return True
 
     def _on_wake_detected(self) -> None:
-        """Called from the detector thread when 'Hey Jarvis' is heard."""
+        """Called from the detector thread when the name is heard."""
+        if self._is_speaking:
+            # Said over the assistant: stop talking and listen. Unless the words
+            # are its own, coming back through the speakers.
+            text = str(getattr(self._wake_detector, "last_text", "") or "").lower()
+            words = [w.strip(".,!?") for w in text.split()]
+            own = str(getattr(self, "_said_lately", "")).lower()
+            if words and sum(w in own for w in words) < 0.6 * len(words):
+                self._cut_in([])
+            return
+        if self._awake:
+            return
+        said = list(getattr(self._wake_detector, "last_utterance", None) or [])
         self.wake(reason="wake word")
+        self._chime()
+        # The words said with the name go to the conversation too, so
+        # "Jarvis, open the calculator" in one breath is one request.
+        loop, out = getattr(self, "_loop", None), getattr(self, "out_queue", None)
+        if said and loop and out is not None and not self.ui.muted:
+            def _hand_over():
+                for data in said:
+                    try:
+                        out.put_nowait({"data": data, "mime_type": "audio/pcm"})
+                    except asyncio.QueueFull:
+                        break
+            loop.call_soon_threadsafe(_hand_over)
+
+    @staticmethod
+    def _chime() -> None:
+        """A short tone the moment the name is heard, so nobody calls twice."""
+        if sys.platform == "win32":
+            def _beep():
+                try:
+                    import winsound
+                    winsound.Beep(1175, 70)
+                except Exception:
+                    pass
+            threading.Thread(target=_beep, daemon=True).start()
+
+    def _cut_in(self, heard: list) -> None:
+        """The user spoke over the assistant: silence it and pass on what they said.
+        Called from the microphone and detector threads."""
+        now = time.monotonic()
+        if now - getattr(self, "_cut_at", 0.0) < 1.0 or not self._loop:
+            return
+        self._cut_at = now
+        self._barge_run = 0
+        self._last_user_speech = now
+
+        def _do():
+            if not self._is_speaking:
+                return
+            print("[Barge] You spoke over me - stopping.")
+            self.interrupt()
+            self._tail_until = 0.0
+            for data in heard:
+                try:
+                    self.out_queue.put_nowait({"data": data, "mime_type": "audio/pcm"})
+                except asyncio.QueueFull:
+                    break
+        self._loop.call_soon_threadsafe(_do)
+
+    def _listen_over_speech(self, block) -> None:
+        """One microphone block heard while the assistant talks. Two ears: a voice
+        that is not the echo of our own, and the words "Jarvis" / "dur"."""
+        if self._barge.ready:
+            self._barge.feed(block)
+            return
+        data = block.tobytes()          # the older, rougher way, if that could not start
+        recent = self._barge_recent
+        recent.append(data)
+        if self._echo.is_user_speech(block, SEND_SAMPLE_RATE, _pcm_level(block)):
+            self._barge_run += 1
+        else:
+            self._barge_run = max(0, self._barge_run - 1)
+        if self._barge_run >= self._echo.required_blocks:
+            self._cut_in(list(recent))
+            return
+        self._hear_name_over_speech(block)
+
+    def _hear_name_over_speech(self, block) -> None:
+        det = self._wake_detector
+        if self._is_speaking and isinstance(det, wake_jarvis.JarvisNameDetector):
+            det.feed(block, over_speech=True)
 
     def wake(self, reason: str = "wake word") -> None:
         if self._awake:
@@ -816,7 +921,7 @@ class JarvisLive:
             detector.reset()        # nothing heard before sleeping may wake it again
         self.set_speaking(False)
         self.ui.set_state("SLEEPING")
-        self.ui.write_log(f"SYS: Sleeping — {reason}. Say 'Hey Jarvis' to wake me.")
+        self.ui.write_log(f"SYS: Sleeping — {reason}. Say 'Jarvis' to wake me.")
 
     async def _run_sleep_watch(self) -> None:
         """Auto-sleep after the configured silence window (wake-word mode only)."""
@@ -832,7 +937,7 @@ class JarvisLive:
             if speaking:
                 continue
             if (time.monotonic() - self._last_user_speech) > self._wake_sleep_timeout:
-                self.sleep(reason="no speech for 2 minutes")
+                self.sleep(reason="no speech for a while")
 
     # ── Wake word: UI callbacks (called from the Qt thread) ──────────────────
 
@@ -1257,7 +1362,10 @@ class JarvisLive:
 
     def set_speaking(self, value: bool):
         with self._speaking_lock:
+            ended = self._is_speaking and not value
             self._is_speaking = value
+        if ended:
+            self._barge.silence()
         if value:
             self._tail_until = 0.0
         else:
@@ -1344,7 +1452,10 @@ class JarvisLive:
 
     def interrupt(self) -> None:
         """Stop JARVIS mid-speech: drain queued audio and open mic immediately."""
-        self._interrupted = True
+        # Only while the reply is still arriving. The server usually finishes it
+        # long before the speakers do; marked then, it was the NEXT reply that
+        # was thrown away, and the assistant seemed to ignore the interruption.
+        self._interrupted = not (self._turn_done_event and self._turn_done_event.is_set())
         q = self.audio_in_queue
         if q:
             drained = 0
@@ -1747,11 +1858,17 @@ class JarvisLive:
                         and not r.startswith("Search failed")):
                     _mode  = args.get("mode", "search")
                     _query = args.get("query") or ", ".join(args.get("items", []))
+                    _shown = outcome.unwrap(r)
+                    if speaks_turkish():
+                        _mode = {"news": "HABERLER", "search": "ARAMA", "research": "ARAŞTIRMA",
+                                 "price": "FİYAT", "compare": "KARŞILAŞTIRMA"}.get(_mode, _mode)
+                        _shown = (_shown.replace("Search results for:", "Arama sonuçları:")
+                                  .replace("   Source: ", "   Kaynak: "))
                     _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
                     # unwrap: the untrusted markers are for the MODEL. Showing
                     # them to the person who asked for the search is the
                     # machinery leaking into the interface.
-                    self.ui.show_content(_label, outcome.unwrap(r))
+                    self.ui.show_content(_label, _shown)
 
             else:
                 if self._plugin_registry.has(name):
@@ -1794,7 +1911,13 @@ class JarvisLive:
 
     async def _send_realtime(self):
         while True:
-            msg = await self.out_queue.get()
+            try:
+                msg = await asyncio.wait_for(self.out_queue.get(), timeout=15)
+            except asyncio.TimeoutError:
+                # Asleep or muted, nothing was sent, and the server hung up after a
+                # while: the assistant was deaf for seconds just when it was called.
+                # A tenth of a second of pure silence, not the room, keeps the line.
+                msg = {"data": bytes(SEND_SAMPLE_RATE // 10 * 2), "mime_type": "audio/pcm"}
             # Gemini 3.x Live rejects the old realtime_input.media_chunks field
             # (what `media=...` maps to) and closes the socket with a 1007. Send
             # mic / phone PCM through the new `audio` field instead. Queue items
@@ -1849,7 +1972,13 @@ class JarvisLive:
                 # block here and call interrupt() after `required_blocks` of
                 # agreement — but it depends on the listener's room, so it stays
                 # out until it can be tried on real hardware.
+                #
+                # Turned on in this fork, with a second ear for the words themselves.
+                if (not self.ui.muted and not self._phone_active
+                        and (not self._ptt_enabled or self._ptt_held)):
+                    self._listen_over_speech(indata)
                 return
+            self._barge_run = 0
 
             # ── Echo tail ────────────────────────────────────────────────────
             # The speaking flag has dropped but the speakers have not finished.
@@ -2016,6 +2145,13 @@ class JarvisLive:
                     if response.server_content:
                         sc = response.server_content
 
+                        if getattr(sc, "interrupted", False):
+                            # The server heard the user and dropped its reply: so
+                            # do the speakers, and what comes next is a new one.
+                            if self._is_speaking:
+                                self.interrupt()
+                            self._interrupted = False
+
                         if sc.output_transcription and sc.output_transcription.text:
                             txt = _clean_transcript(sc.output_transcription.text)
                             # A turn that involves a tool call passes through
@@ -2027,6 +2163,7 @@ class JarvisLive:
                             # twice AND made the avatar mouth it twice.
                             if txt and not _is_repeat_chunk(txt, out_buf):
                                 out_buf.append(txt)
+                                self._said_lately = (self._said_lately + " " + txt)[-700:]
                                 # Hand the words to the mouth as they arrive, so
                                 # the avatar can form the consonants the audio
                                 # alone cannot show. Pure string work — it adds
@@ -2187,6 +2324,7 @@ class JarvisLive:
                 # level and let the HUD play it out in step with the audio.
                 try:
                     pcm = np.frombuffer(bytes(batch), dtype=np.int16)
+                    self._barge.note_output(pcm, RECEIVE_SAMPLE_RATE)
                     hop = _VIS_HOP / RECEIVE_SAMPLE_RATE
                     frames = _pcm_visemes(pcm, sr=RECEIVE_SAMPLE_RATE)
                     # When does this batch become audible? The stream was
@@ -2261,8 +2399,9 @@ class JarvisLive:
             e = identity.get(k, {})
             return (e.get("value", "") if isinstance(e, dict) else str(e)).strip()
 
-        lang = _val("language")
-        name = _val("name")
+        _cfg = _user_settings()
+        lang = _val("language") or _cfg.get("user_language", "")
+        name = _val("name") or _cfg.get("user_name", "")
         time_str = datetime.now().strftime("%H:%M")
 
         # What the briefing covers is the routine's to say (core/routines): the
@@ -2304,8 +2443,11 @@ class JarvisLive:
                 f" Also briefly and naturally mention that {_when}: {last['summary']}"
             )
 
+        turkish = lang.strip().lower() in ("turkish", "türkçe", "tr")
+        opening = (f"Begin with exactly these words: \"Hoş geldin {name}.\" Then "
+                   if turkish and name else "Greet the user warmly, ")
         p1 = (
-            f"Greet the user warmly, mention it is {time_str}"
+            f"{opening}mention it is {time_str}"
             f"{', and say you are fetching the news now' if want_news else ''}.{session_clause} "
             f"Keep it to 2 short sentences max. Do not call any tools.{lang_clause}{name_clause}"
         )
@@ -2374,8 +2516,12 @@ class JarvisLive:
                 elif not failed:
                     # Show on UI content panel immediately
                     default_topic = topic == "top world news today"
-                    self.ui.show_content("NEWS — top world news today" if default_topic else "NEWS",
-                                         news_text)
+                    if turkish:
+                        _title = ("HABERLER — Türkiye gündemi" if default_topic
+                                  else "HABERLER")
+                    else:
+                        _title = "NEWS — top world news today" if default_topic else "NEWS"
+                    self.ui.show_content(_title, news_text)
 
                     p2 = (
                         f"[BRIEFING] Here are today's news headlines ({topic}):\n{news_text}\n\n"
@@ -2740,6 +2886,8 @@ class JarvisLive:
         # Enumerate audio devices off-thread. The settings drawer must never pay
         # for host-API enumeration on the Qt thread.
         audio_devices.prefetch()
+        # Loads a small speech model; off the event loop, once.
+        self._keep_task(asyncio.create_task(asyncio.to_thread(self._barge.start)))
 
         # Start dashboard (optional — needs: pip install fastapi "uvicorn[standard]" cryptography)
         try:
@@ -2857,7 +3005,15 @@ class JarvisLive:
                             self.ui.write_log(
                                 "SYS: Wake word could not start — listening normally instead. "
                                 "Turn WAKE WORD off and on in CONTROLS to set it up again.")
-                    if self._wake_enabled and wake_ok and (first_connect or not self._awake):
+                    greet = first_connect and get_brief_enabled()
+                    if self._wake_enabled and wake_ok and greet:
+                        # Awake for the greeting, then asleep until the name is said.
+                        self._awake = True
+                        self._last_user_speech = (time.monotonic()
+                                                  - self._wake_sleep_timeout + GREETING_LINGER)
+                        self.ui.set_state("LISTENING")
+                        self.ui.write_log("SYS: JARVIS online.")
+                    elif self._wake_enabled and wake_ok and (first_connect or not self._awake):
                         self._awake = False
                         self.ui.set_state("SLEEPING")
                         self.ui.write_log("SYS: JARVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
@@ -3034,6 +3190,8 @@ class JarvisLive:
                         f"NET: Connection failed — retrying in {_conn_backoff}s. "
                         "(a VPN may be required)"
                     )
+                elif "inactivity" in err_str:
+                    self._conn_backoff = 0.2        # nothing is wrong; be back before the next word
                 else:
                     self._conn_backoff = 3
             finally:
