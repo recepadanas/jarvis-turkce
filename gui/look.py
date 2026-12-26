@@ -131,6 +131,7 @@ class HudRoot(QWidget):
         pm = self.picture()
         r = QRectF(e.rect())
         dpr = pm.devicePixelRatio()
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         p.drawPixmap(r, pm, QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr))
         p.end()
 
@@ -138,17 +139,34 @@ class HudRoot(QWidget):
 def _render_ground(W: int, H: int, dpr: float, lines, core) -> QPixmap:
     pm = QPixmap(int(W * dpr), int(H * dpr))
     pm.setDevicePixelRatio(dpr)
-    pm.fill(qcol(C.BG))
+    from gui import hologram
+    holo = hologram.enabled()
+    pm.fill(Qt.GlobalColor.transparent if holo else qcol(C.BG))
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if holo:
+        # A sheet of light, not a box: rounded, thin in the middle, darker only
+        # behind the words along the top and bottom.
+        sheet = QPainterPath()
+        sheet.addRoundedRect(QRectF(0, 0, W, H), 22, 22)
+        p.setClipPath(sheet)
+        band = QLinearGradient(0, 0, 0, H)
+        for at, a in ((0.0, 0.80), (0.07, 0.72), (0.14, 0.40), (0.86, 0.40), (0.95, 0.72), (1.0, 0.80)):
+            band.setColorAt(at, with_alpha(C.BG, a))
+        p.fillRect(QRectF(0, 0, W, H), QBrush(band))
     g = LOOK.glow
     ccx, ccy = (core[0], core[1]) if core else (W / 2, H * 0.45)
 
     # light: a wide soft glow where the core is
     lg = QRadialGradient(ccx, ccy, max(W, H) * 0.72)
-    lg.setColorAt(0.0, blend(C.PRI, min(0.16, 0.085 * g)))
-    lg.setColorAt(0.45, blend(C.PRI, min(0.06, 0.030 * g)))
-    lg.setColorAt(1.0, qcol(C.BG))
+    if holo:
+        lg.setColorAt(0.0, with_alpha(C.PRI, min(0.20, 0.11 * g)))
+        lg.setColorAt(0.45, with_alpha(C.PRI, min(0.08, 0.04 * g)))
+        lg.setColorAt(1.0, with_alpha(C.PRI, 0.02))
+    else:
+        lg.setColorAt(0.0, blend(C.PRI, min(0.16, 0.085 * g)))
+        lg.setColorAt(0.45, blend(C.PRI, min(0.06, 0.030 * g)))
+        lg.setColorAt(1.0, qcol(C.BG))
     p.fillRect(QRectF(0, 0, W, H), QBrush(lg))
 
     kind = LOOK.get("backdrop", "grid")
@@ -208,8 +226,8 @@ def _render_ground(W: int, H: int, dpr: float, lines, core) -> QPixmap:
     # vignette: the pattern fades out toward the edges
     vg = QRadialGradient(ccx, ccy, max(W, H) * 0.75)
     vg.setColorAt(0.0, with_alpha(C.BG, 0.0))
-    vg.setColorAt(0.55, with_alpha(C.BG, 0.25))
-    vg.setColorAt(1.0, with_alpha(C.BG, 0.90))
+    vg.setColorAt(0.55, with_alpha(C.BG, 0.10 if holo else 0.25))
+    vg.setColorAt(1.0, with_alpha(C.BG, 0.20 if holo else 0.90))
     p.fillRect(QRectF(0, 0, W, H), QBrush(vg))
 
     if core:

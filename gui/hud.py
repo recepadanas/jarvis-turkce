@@ -50,7 +50,9 @@ except Exception:      # pragma: no cover — the classic core still draws
 class HudCanvas(QWidget):
     def __init__(self, face_path: str, assistant_name: str = "J.A.R.V.I.S", parent=None):
         super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        from gui import hologram
+        self._holo = hologram.enabled()     # see-through: the ground is painted once, by the root
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, not self._holo)
         self.setMinimumSize(300, 300)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -915,6 +917,8 @@ class HudCanvas(QWidget):
             root = self.window().centralWidget()
             if not isinstance(root, HudRoot):
                 return False
+            if self._holo:
+                return True
             pm = root.picture()
             off = self.mapTo(root, QPoint(0, 0))
             d = pm.devicePixelRatio()

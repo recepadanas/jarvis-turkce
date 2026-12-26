@@ -781,13 +781,15 @@ class HoloPanel(QWidget):
             return o + s * d
 
         # glass: dark enough to read on, brightest at the outer edge
+        from gui import hologram
+        holo = hologram.enabled()
         if floating:
-            p.fillRect(QRectF(0, 0, W, H), with_alpha(C.BG, 0.95))
+            p.fillRect(QRectF(0, 0, W, H), with_alpha(C.BG, 0.84 if holo else 0.95))
             p.setPen(QPen(with_alpha(C.PRI, 0.25), 1))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(QRectF(0.5, 0.5, W - 1, H - 1))
         else:
-            p.fillRect(QRectF(0, 0, W, H), with_alpha(C.BG, min(0.92, 0.42 * ga) * rv))
+            p.fillRect(QRectF(0, 0, W, H), with_alpha(C.BG, min(0.92, (0.62 if holo else 0.42) * ga) * rv))
         lg = QLinearGradient(o, 0, W - o, 0)
         lg.setColorAt(0.0, with_alpha(C.PRI, min(0.22, 0.075 * ga) * rv))
         lg.setColorAt(1.0, with_alpha(C.PRI, min(0.08, 0.012 * ga) * rv))
@@ -914,7 +916,9 @@ class _RevealMask(QWidget):
         W, H = self.width(), self.height()
         top = float(self._panel.HEADER) + 2
         y = top + (H - top) * max(0.0, min(1.0, self._panel._reveal))
-        p.fillRect(QRectF(0, y, W, H - y), qcol(C.BG))
+        from gui import hologram
+        p.fillRect(QRectF(0, y, W, H - y),
+                   with_alpha(C.BG, 0.80) if hologram.enabled() else qcol(C.BG))
         g = QLinearGradient(0, y - 18, 0, y)
         g.setColorAt(0.0, with_alpha(C.PRI, 0.0))
         g.setColorAt(1.0, with_alpha(C.PRI, 0.22))

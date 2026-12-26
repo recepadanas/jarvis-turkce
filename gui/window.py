@@ -1153,6 +1153,15 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self._log.append_log(f"ERR: Shortcut failed — {e}")
 
+    def closeEvent(self, event):
+        """The X hides the window; the assistant keeps listening (gui/hologram).
+        Leaving for good is in the tray icon's menu."""
+        if getattr(self, "_tray", None) is not None:
+            event.ignore()
+            self.hide()
+            return
+        super().closeEvent(event)
+
     def _toggle_fullscreen(self):
         if self.isFullScreen():
             self.showNormal()
@@ -1905,7 +1914,7 @@ class MainWindow(QMainWindow):
         Panel below the HUD — shows search results, news, briefings, reviews.
         Hidden by default; appears when show_content() is called.
         """
-        w = HoloPanel("BRIEFING", "")
+        w = HoloPanel("BİLGİ", "")
         w.setObjectName("ContentPanel")
         w.hide()
         # The panel paints its own title and time; these stand in for the
